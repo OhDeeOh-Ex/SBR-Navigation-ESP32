@@ -205,10 +205,10 @@ void printCANStatus() {
 // Send steering values to S3 over CAN, without activating motors
 
 constexpr uint32_t NAV_CAN_ID = 0x20F;
-
+// TEMPORARY: Test navigation requests while S3 blocks motor control
+constexpr bool TEST_NAV_REQUESTS = true;
 void sendNavigationPreview(const LineResult &result) {
     if (!canReady) return;
-
     static uint32_t lastTx = 0;
     static uint8_t sequence = 0;
 
@@ -239,8 +239,9 @@ void sendNavigationPreview(const LineResult &result) {
     message.data[2] = (encodedTurn >> 8) & 0xFF;
     message.data[3] = encodedTurn & 0xFF;
 
-    // Fraction format only; DRIVE flag OFF
-    message.data[4] = 0x02;
+    // Request navigation only when a line is detected
+    message.data[4] = 0x02 |
+        ((TEST_NAV_REQUESTS && result.lineDetected) ? 0x01 : 0x00);
 
     message.data[5] = sequence++;
 
