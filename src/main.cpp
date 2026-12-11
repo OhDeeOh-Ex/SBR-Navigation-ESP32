@@ -2,6 +2,7 @@
 #include <Wire.h>
 #include "LineFollowing.h"
 #include "driver/twai.h"
+#include <math.h>
 
 // ESP32-C3  -> ADS7830 I2C wiring
 constexpr uint8_t SDA_PIN = 5;
@@ -57,9 +58,11 @@ void setupCAN() {
 
     general.rx_queue_len = 64;
     general.alerts_enabled =
-    TWAI_ALERT_TX_SUCCESS |
-    TWAI_ALERT_TX_FAILED |
-    TWAI_ALERT_BUS_OFF;
+        TWAI_ALERT_TX_SUCCESS |
+        TWAI_ALERT_TX_FAILED |
+        TWAI_ALERT_BUS_OFF |
+        TWAI_ALERT_BUS_ERROR |
+        TWAI_ALERT_RX_QUEUE_FULL;
 
     twai_timing_config_t timing =
         TWAI_TIMING_CONFIG_1MBITS();
@@ -81,31 +84,21 @@ void setupCAN() {
     Serial.println("CAN ready at 1 Mbps - NORMAL mode");
 }
 
+// Read CAN messages, only printing periodically
 void pollCAN() {
     if (!canReady) return;
 
     twai_message_t message;
-    int printed = 0;
+    static uint32_t lastLog = 0;
 
-    // Drain the receive queue, but limit serial output.
     while (twai_receive(&message, 0) == ESP_OK) {
-        if (printed++ >= 4) continue;
+        if (millis() - lastLog < 500) continue;
+        lastLog = millis();
 
         Serial.print("CAN RX | ID: 0x");
         Serial.print(message.identifier, HEX);
         Serial.print(" | DLC: ");
-        Serial.print(message.data_length_code);
-        Serial.print(" | Data:");
-
-        if (!message.rtr) {
-            for (int i = 0; i < message.data_length_code && i < 8; i++) {
-                Serial.print(" ");
-                if (message.data[i] < 16) Serial.print("0");
-                Serial.print(message.data[i], HEX);
-            }
-        }
-
-        Serial.println();
+        Serial.println(message.data_length_code);
     }
 }
 constexpr uint32_t NAV_TEST_CAN_ID = 0x18FF50C3;
@@ -158,15 +151,12 @@ void sendCANTest() {
         Serial.println((int)result);
     }
 }
-
+// Check CAN transmission and bus errors
 void pollCANAlerts() {
     if (!canReady) return;
 
     uint32_t alerts = 0;
-
-    if (twai_read_alerts(&alerts, 0) != ESP_OK) {
-        return;
-    }
+    if (twai_read_alerts(&alerts, 0) != ESP_OK) return;
 
     if (alerts & TWAI_ALERT_TX_SUCCESS) {
         Serial.println("CAN TX SUCCESS");
@@ -179,7 +169,102 @@ void pollCANAlerts() {
     if (alerts & TWAI_ALERT_BUS_OFF) {
         Serial.println("CAN BUS OFF - stop testing");
     }
+
+    if (alerts & TWAI_ALERT_BUS_ERROR) {
+        Serial.println("CAN BUS ERROR");
+    }
+
+    if (alerts & TWAI_ALERT_RX_QUEUE_FULL) {
+        Serial.println("CAN RX QUEUE FULL");
+    }
 }
+// TEMPORARY: Check CAN status even when no messages arrive
+void printCANStatus() {
+    if (!canReady) return;
+
+    static uint32_t lastLog = 0;
+    if (millis() - lastLog < 1000) return;
+    lastLog = millis();
+
+    twai_status_info_t status;
+
+    if (twai_get_status_info(&status) != ESP_OK) {
+        Serial.println("CAN status read failed");
+        return;
+    }
+
+    Serial.print("CAN STATUS | State: ");
+    Serial.print((int)status.state);
+    Serial.print(" | RX queued: ");
+    Serial.print(status.msgs_to_rx);
+    Serial.print(" | RX errors: ");
+    Serial.print(status.rx_error_counter);
+    Serial.print(" | Bus errors: ");
+    Serial.println(status.bus_error_count);
+}
+// Send steering values to S3 over CAN, without activating motors
+
+constexpr uint32_t NAV_CAN_ID = 0x20F;
+
+void sendNavigationPreview(const LineResult &result) {
+    if (!canReady) return;
+
+    static uint32_t lastTx = 0;
+    static uint8_t sequence = 0;
+
+    if (millis() - lastTx < 100) return;
+    lastTx = millis();
+
+    float turn = result.lineDetected
+        ? constrain(result.steering, -1.0f, 1.0f)
+        : 0.0f;
+
+    // Convert steering fraction to CAN value
+    int16_t turnRaw = (int16_t)(turn * 32767.0f);
+    uint16_t encodedTurn = (uint16_t)turnRaw;
+
+    twai_message_t message = {};
+
+    message.identifier = NAV_CAN_ID;
+    message.extd = 0;  // Standard 11-bit CAN ID
+    message.rtr = 0;
+    message.ss = 1;
+    message.data_length_code = 6;
+
+    // Speed = 0 (no forward movement)
+    message.data[0] = 0;
+    message.data[1] = 0;
+
+    // Steering fraction, big-endian
+    message.data[2] = (encodedTurn >> 8) & 0xFF;
+    message.data[3] = encodedTurn & 0xFF;
+
+    // Fraction format only; DRIVE flag OFF
+    message.data[4] = 0x02;
+
+    message.data[5] = sequence++;
+
+    esp_err_t status = twai_transmit(
+        &message, pdMS_TO_TICKS(5)
+    );
+
+    // TEMPORARY: Check if navigation messages are being transmitted
+    if (status == ESP_OK) {
+        static uint32_t lastLog = 0;
+
+        if (millis() - lastLog >= 1000) {
+            lastLog = millis();
+
+            Serial.print("NAV TX QUEUED | ID: 0x");
+            Serial.print(message.identifier, HEX);
+            Serial.print(" | Turn: ");
+            Serial.println(turn, 2);
+        }
+    } else {
+        Serial.println("NAV PREVIEW TX FAILED");
+    }
+}
+
 void setup() {
     Serial.begin(115200);
     delay(2000);
@@ -203,8 +288,11 @@ void loop() {
         raw[i] = readADC(i);
         if (raw[i] < 0) {
             Serial.println("ADC read failed: line lost, steering disabled");
+            pollCAN();
+            pollCANAlerts();
             delay(100);
             return;
+
         }
 
         strengths[i] = calibratedStrength(raw[i], i);
@@ -239,8 +327,11 @@ void loop() {
     } else {
         Serial.println(" | LINE LOST | Error: 0.00 | Steering: 0.00");
     }
-    pollCAN();
-    sendCANTest();
-    pollCANAlerts();
-    delay(100);  // 10 Hz for hand testing; increase for robot control later.
+    // Check CAN regularly between sensor readings
+    for (int i = 0; i < 20; i++) {
+        pollCAN();
+        pollCANAlerts();
+        delay(5);
+    }
+    sendNavigationPreview(result);
 }
