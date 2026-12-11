@@ -1,4 +1,4 @@
-# SBR Navigation — ESP32-C3 Line-Following Module
+# SBR Navigation: ESP32-C3 Line-Following Module
 
 **A modular autonomous-navigation add-on for the University of Warwick Engineering Build Space self-balancing robot.**
 
