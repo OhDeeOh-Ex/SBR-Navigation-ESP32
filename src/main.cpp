@@ -206,7 +206,7 @@ void printCANStatus() {
 
 constexpr uint32_t NAV_CAN_ID = 0x20F;
 // TEMPORARY: Test navigation requests while S3 blocks motor control
-constexpr bool TEST_NAV_REQUESTS = true;
+constexpr bool TEST_NAV_REQUESTS = false;
 void sendNavigationPreview(const LineResult &result) {
     if (!canReady) return;
     static uint32_t lastTx = 0;
