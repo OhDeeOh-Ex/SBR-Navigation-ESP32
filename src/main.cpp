@@ -15,7 +15,7 @@ constexpr int SENSOR_COUNT = 6;
 const float WHITE[SENSOR_COUNT] = {54, 17, 23, 16, 20, 19};
 const float BLACK[SENSOR_COUNT] = {221, 181, 194, 176, 189, 204};
 
-constexpr float Kp = 0.2f;                // Same value as 11 passing tests
+constexpr float Kp = 0.15f;                // Same value as 11 passing tests
 constexpr float NOISE_FLOOR = 0.45f;      // Ignore weak background readings
 constexpr float DETECT_THRESHOLD = 0.50f; // At least one sensor must see the line clearly
 
@@ -230,9 +230,17 @@ void sendNavigationPreview(const LineResult &result) {
     message.ss = 1;
     message.data_length_code = 6;
 
-    // Speed = 0 (no forward movement)
-    message.data[0] = 0;
-    message.data[1] = 0;
+    // Initial forward tracking trial
+    const float testSpeed = 0.15f;
+    const bool request = TEST_NAV_REQUESTS && result.lineDetected;
+
+    const int16_t speedRaw =
+        request ? (int16_t)(testSpeed * 32767.0f) : 0;
+
+    const uint16_t speedEncoded = (uint16_t)speedRaw;
+
+    message.data[0] = (speedEncoded >> 8) & 0xFF;
+    message.data[1] = speedEncoded & 0xFF;
 
     // Steering fraction, big-endian
     message.data[2] = (encodedTurn >> 8) & 0xFF;
