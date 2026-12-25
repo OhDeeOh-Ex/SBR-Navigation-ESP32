@@ -231,7 +231,7 @@ void sendNavigationPreview(const LineResult &result) {
     message.data_length_code = 6;
 
     // Initial forward tracking trial
-    const float testSpeed = 0.15f;
+    const float testSpeed = 0.25f;
     const bool request = TEST_NAV_REQUESTS && result.lineDetected;
 
     const int16_t speedRaw =
